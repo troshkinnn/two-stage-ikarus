@@ -1,148 +1,65 @@
-from pathlib import Path
-import numpy as np
+import csv
+import os
+
 import matplotlib.pyplot as plt
-from matplotlib.backends.backend_pdf import PdfPages
-
-root = Path(__file__).resolve().parent.parent
-data = root / "data"
-report = root / "report"
-images = report / "graphs"
 
 
-def read(name):
-    a = np.genfromtxt(data / name, names=True, delimiter=",", dtype=None, encoding="utf-8-sig")
-    if not np.all(np.diff(a["time"]) > 0):
-        raise ValueError(f"В файле {name} время должно возрастать")
-    return a
+def load_csv(filename):
+    data = {"time": [], "altitude": [], "speed": [], "mass": [], "apo": [], "peri": [], "vr": [], "throttle": [], "pitch": []}
+    with open(filename, "r", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            for key in data:
+                data[key].append(float(row[key]))
+    return data
 
 
-ksp = read("data_ksp.csv")
-model = read("data_math_model.csv")
+model = load_csv("data/data_math_model.csv")
+ksp_path = "data/data_ksp.csv"
+has_ksp = os.path.exists(ksp_path)
+ksp = load_csv(ksp_path) if has_ksp else None
 
-dt = 0.05
-start = max(ksp["time"][0], model["time"][0] + dt)
-end = int(min(ksp["time"][-1], model["time"][-1]))
-seconds = np.arange(np.ceil(start), end + 1)
+fig, axs = plt.subplot_mosaic(
+    [["altitude", "speed"], ["mass", "mass"]],
+    figsize=(13, 8),
+)
+fig.suptitle("Сравнение математической модели и полета в KSP (100x100 -> 300x300 км)", fontsize=14)
 
+# 1. Высота, апоцентр и перицентр от времени
+axs["altitude"].plot(model["time"], [h / 1000 for h in model["altitude"]], label="Высота (Модель)", linewidth=2)
+axs["altitude"].plot(model["time"], [a / 1000 for a in model["apo"]], "--", label="Апоцентр (Модель)")
+axs["altitude"].plot(model["time"], [p / 1000 for p in model["peri"]], ":", label="Перицентр (Модель)")
+if has_ksp:
+    axs["altitude"].plot(ksp["time"], [h / 1000 for h in ksp["altitude"]], label="Высота (KSP)", linewidth=2)
+axs["altitude"].set_title("Высота, апоцентр и перицентр")
+axs["altitude"].set_xlabel("Время, с")
+axs["altitude"].set_ylabel("Высота, км")
+axs["altitude"].set_ylim(-50, 350)
+axs["altitude"].grid(True)
+axs["altitude"].legend()
 
-def prepare(a, shift):
-    t = a["time"]
-    tv = t + shift
-    v = a["speed"]
-    vr = a["vr"]
-    vt = np.sqrt(np.maximum(0, v**2 - vr**2))
+# 2. Орбитальная и вертикальная скорость от времени
+axs["speed"].plot(model["time"], model["speed"], label="Полная скорость (Модель)", linewidth=2)
+axs["speed"].plot(model["time"], model["vr"], "--", label="Вертикальная скорость vr (Модель)")
+if has_ksp:
+    axs["speed"].plot(ksp["time"], ksp["speed"], label="Полная скорость (KSP)", linewidth=2)
+axs["speed"].set_title("Скорость ракеты")
+axs["speed"].set_xlabel("Время, с")
+axs["speed"].set_ylabel("Скорость, м/с")
+axs["speed"].grid(True)
+axs["speed"].legend()
 
-    # Путь равен интегралу скорости. Складываем площади трапеций.
-    x = np.r_[start, tv[(tv > start) & (tv < end)], end]
-    speed = np.interp(x, tv, v)
-    ds = (speed[:-1] + speed[1:]) / 2 * np.diff(x)
-    path = np.r_[0, np.cumsum(ds)]
+# 3. Масса ракеты от времени
+axs["mass"].plot(model["time"], model["mass"], label="Масса (Модель)", color="green", linewidth=2)
+if has_ksp:
+    axs["mass"].plot(ksp["time"], ksp["mass"], "--", label="Масса (KSP)", color="darkgreen", linewidth=2)
+axs["mass"].set_title("Изменение массы (ступенька = сброс 1-й ступени)")
+axs["mass"].set_xlabel("Время, с")
+axs["mass"].set_ylabel("Масса, кг")
+axs["mass"].grid(True)
+axs["mass"].legend()
 
-    # При отделении ступени масса меняется скачком. Берём последний отсчёт.
-    i = np.searchsorted(t, seconds, side="right") - 1
-    return {
-        "height": np.interp(seconds, t, a["altitude"]) / 1000,
-        "path": np.interp(seconds, x, path) / 1000,
-        "speed": np.interp(seconds, tv, v),
-        "vt": np.interp(seconds, tv, vt),
-        "vr": np.interp(seconds, tv, vr),
-        "mass": a["mass"][i],
-        "gas": a["throttle"][i] * 100
-    }
-
-
-k = prepare(ksp, 0)
-m = prepare(model, dt)
-
-
-def save(fig, name):
-    # Один рисунок сохраняем и в отдельный PNG, и на страницу общего PDF.
-    for ax in fig.axes:
-        ax.set_xlabel("Время от старта, с")
-        ax.grid(alpha=0.3)
-    fig.tight_layout()
-    fig.savefig(images / (name + ".png"), dpi=180)
-    pdf.savefig(fig)
-    plt.close(fig)
-
-
-def compare(number, key, title, unit):
-    # Рисунки 1–7. Сравниваем значения на каждой целой секунде.
-    fig, ax = plt.subplots(figsize=(9, 4))
-    style = "steps-post" if key in ("mass", "gas") else "default"
-    ax.plot(seconds, k[key], label="KSP", drawstyle=style)
-    ax.plot(seconds, m[key], "--", label="Модель", drawstyle=style)
-    ax.set(title=title, ylabel=unit)
-    ax.legend()
-    save(fig, f"{number:02}_{key}")
-
-
-def difference(name, key, title, unit, scale, shift):
-    # Здесь используем исходное время KSP, чтобы не потерять пик между секундами.
-    tm = model["time"] + shift
-    t = ksp["time"]
-    mask = (t >= tm[0]) & (t <= tm[-1])
-    t = t[mask]
-    predicted = np.interp(t, tm, model[key])
-    delta = (ksp[key][mask] - predicted) / scale
-
-    # Ищем наибольшее расхождение по модулю, но на графике сохраняем знак.
-    i = np.argmax(abs(delta))
-    label = f"{delta[i]:.2f} {unit} при {t[i]:.2f} с".replace(".", ",")
-    fig, ax = plt.subplots(figsize=(9, 4))
-    ax.axhline(0, color="gray", linewidth=1)
-    ax.plot(t, delta)
-    ax.plot(t[i], delta[i], "ro", markersize=5, label=label)
-    ax.set(title=title + " (KSP − модель)", ylabel="Разность, " + unit)
-    ax.legend(loc="lower right")
-    save(fig, name)
-    mae = f"{np.mean(abs(delta)):.2f}".replace(".", ",")
-    print(f"{title} — {label}. Среднее по модулю — {mae} {unit}.")
-
-
-images.mkdir(parents=True, exist_ok=True)
-plt.rcParams["pdf.fonttype"] = 42
-with PdfPages(report / "graphs.pdf") as pdf:
-    # 1. Высота над уровнем моря Кербина.
-    compare(1, "height", "Высота над уровнем моря", "Высота, км")
-
-    # 2. Путь вдоль траектории, включая движение по орбите.
-    compare(2, "path", "Путь вдоль траектории", "Путь, км")
-
-    # 3. Модуль скорости в невращающейся системе Кербина.
-    compare(3, "speed", "Полная орбитальная скорость", "Скорость, м/с")
-
-    # 4. Составляющая скорости вдоль местного горизонта.
-    compare(4, "vt", "Модуль тангенциальной скорости", "Скорость, м/с")
-
-    # 5. Радиальная скорость положительна при подъёме и отрицательна при снижении.
-    compare(5, "vr", "Радиальная скорость", "Скорость, м/с")
-
-    # 6. Снижение массы при расходе топлива и скачок при отделении ступени.
-    compare(6, "mass", "Масса аппарата", "Масса, кг")
-
-    # 7. Команда дросселя. Значение 0,7 соответствует 70 % газа.
-    compare(7, "gas", "Положение дросселя", "Газ, %")
-
-    # 8. На сколько километров аппарат в KSP выше или ниже расчётной высоты.
-    difference("08_height_diff", "altitude", "Разность высот", "км", 1000, 0)
-
-    # 9. Переход со 100 на 300 км. Берём участок, где оба аппарата уже на орбите.
-    park_k = ksp["time"][ksp["phase"] == "park_wait"][0]
-    park_m = model["time"][model["phase"] == "park_wait"][0]
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4), sharey=True)
-    for ax, a, title in zip(axes, [ksp, model], ["KSP", "Модель"]):
-        t = a["time"]
-        ax.plot(t, a["altitude"] / 1000, label="Высота")
-        ax.plot(t, a["apo"] / 1000, "--", label="Апоцентр")
-        ax.plot(t, a["peri"] / 1000, "-.", label="Перицентр")
-        ax.set(title=title, xlim=(max(park_k, park_m), end), ylim=(75, 345))
-        ax.legend(loc="upper center", ncol=3, fontsize=9, frameon=False)
-    axes[0].set_ylabel("Высота, км")
-    fig.suptitle("Переход с опорной орбиты на рабочую")
-    save(fig, "09_orbits")
-
-    # 10. Из скорости KSP вычитаем скорость модели с учётом шага 0,05 с.
-    difference("10_speed_diff", "speed", "Разность скоростей", "м/с", 1, dt)
-
-print("PDF и графики сохранены в", report)
+plt.tight_layout()
+os.makedirs("report", exist_ok=True)
+plt.savefig("report/flight_plots.png", dpi=150)
+plt.show()
